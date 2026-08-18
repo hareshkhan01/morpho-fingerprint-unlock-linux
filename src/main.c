@@ -1,0 +1,352 @@
+/*
+ * mso_unlock.c — Biometric Unlock Utility for Morpho MSO 1300-E3
+ *
+ * Usage:
+ *   mso_unlock --init-db           Initialize database on device
+ *   mso_unlock --enroll <username> Enroll fingerprint for user
+ *   mso_unlock --identify          Scan finger & exit 0 if matched (for PAM)
+ *   mso_unlock --list              List enrolled users
+ *   mso_unlock --erase             Clear device database
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "libMSO.h"
+#include "libMSO_Def.h"
+#include "Ilv_definitions.h"
+#include "SpIlv.h"
+
+#define TIMEOUT_DEFAULT 10 /* 10 seconds */
+
+/* Callback for async messages (finger touch guidance) */
+static I AsyncCallback(PVOID i_pv_Context, I i_us_I, PVOID i_puc_ILV_ReceiveBuffer)
+{
+    UC *pVal = ILV_GetV((UC *)i_puc_ILV_ReceiveBuffer);
+    if (!pVal) return 0;
+
+    UC l_uc_Status = *pVal;
+    switch (l_uc_Status)
+    {
+    case 0x01:
+        printf(" -> Move finger down...\n");
+        fflush(stdout);
+        break;
+    case 0x02:
+        printf(" -> Move finger up...\n");
+        fflush(stdout);
+        break;
+    case 0x03:
+        printf(" -> Move finger left...\n");
+        fflush(stdout);
+        break;
+    case 0x04:
+        printf(" -> Move finger right...\n");
+        fflush(stdout);
+        break;
+    case 0x05:
+        printf(" -> Press harder...\n");
+        fflush(stdout);
+        break;
+    case 0x06:
+        printf(" -> Latent print detected, remove finger...\n");
+        fflush(stdout);
+        break;
+    case 0x07:
+        printf(" -> Remove finger...\n");
+        fflush(stdout);
+        break;
+    case 0x08:
+        printf(" -> Place finger on sensor...\n");
+        fflush(stdout);
+        break;
+    default:
+        break;
+    }
+    return 0;
+}
+
+static MORPHO_HANDLE ConnectDevice(void)
+{
+    MORPHO_HANDLE hDevice = NULL;
+    PT_MSO_USB_DEVICE_PROPERTIES pDevProps = NULL;
+    UL nbDevices = 0;
+    I ret;
+
+    ret = MSO_Usb_EnumDevices(&pDevProps, &nbDevices);
+    if (ret != RETURN_NO_ERROR || nbDevices == 0)
+    {
+        fprintf(stderr, "Error: No MorphoSmart USB device found (ret=%d)\n", ret);
+        return NULL;
+    }
+
+    /* Connect using serial number of first device */
+    char *serial = (char *)pDevProps[0].m_puc_SerialNumber;
+    ret = MSO_InitCom(&hDevice, COM_USB, serial, 0);
+
+    MSO_Usb_ReleaseEnumDevices(&pDevProps, nbDevices);
+
+    if (ret != RETURN_NO_ERROR || hDevice == NULL)
+    {
+        fprintf(stderr, "Error: Failed to connect to device (ret=%d)\n", ret);
+        return NULL;
+    }
+
+    /* Register callback for finger placement messages */
+    MSO_RegisterAsyncILV(hDevice, ILV_ASYNC_MESSAGE, AsyncCallback, NULL);
+
+    return hDevice;
+}
+
+static int CmdInitDb(MORPHO_HANDLE hDevice)
+{
+    UC status = 0;
+    T_FIELD addField[1];
+    memset(&addField, 0, sizeof(addField));
+
+    addField[0].m_us_FieldMaxSize = 32;
+    snprintf((char *)addField[0].m_auc_FieldName, sizeof(addField[0].m_auc_FieldName), "User");
+    addField[0].m_uc_Right = PUBLIC;
+
+    /* Create DB index 0: max 100 users, 1 finger per user, 1 additional field (Username) */
+    I ret = MSO_BioDB_CreateDb(hDevice, 0, 100, 1, 0, 1, (PT_FIELD)&addField, &status);
+    if (ret == 0 && status == 0)
+    {
+        printf("Database created successfully!\n");
+        return 0;
+    }
+    else if (status == ILVERR_BASE_ALREADY_EXISTS)
+    {
+        printf("Database ready/exist.\n");
+        return 0;
+    }
+    else
+    {
+        fprintf(stderr, "Failed to create database (ret=%d, status=0x%02X)\n", ret, status);
+        return 1;
+    }
+}
+
+static int CmdEnroll(MORPHO_HANDLE hDevice, const char *username)
+{
+    UC status = 0;
+    UC enrollStatus = 0;
+    UL userDbIndex = 0;
+    T_BUF addField[2];
+    UC bufUserId[32];
+    UC bufUsername[32];
+
+    memset(bufUserId, 0, sizeof(bufUserId));
+    memset(bufUsername, 0, sizeof(bufUsername));
+    snprintf((char *)bufUserId, sizeof(bufUserId), "%s", username);
+    snprintf((char *)bufUsername, sizeof(bufUsername), "%s", username);
+
+    addField[0].m_ul_Size = strlen((char *)bufUserId) + 1;
+    addField[0].m_puc_Buf = bufUserId;
+    addField[1].m_ul_Size = strlen((char *)bufUsername) + 1;
+    addField[1].m_puc_Buf = bufUsername;
+
+    /* Make sure database exists first */
+    CmdInitDb(hDevice);
+
+    printf("\n=== ENROLLING FINGERPRINT FOR USER: %s ===\n", username);
+    printf("Please place your finger on the sensor when prompted.\n\n");
+
+    /* Enroll: 1 finger, save record, 2 fields (UserID, Username) */
+    I ret = MSO_Bio_Enroll(hDevice,
+                            0,                      /* DB index 0 */
+                            TIMEOUT_DEFAULT,        /* Timeout 10s */
+                            0,                      /* Enrollment type */
+                            1,                      /* 1 finger */
+                            1,                      /* Save record */
+                            0,                      /* PK type */
+                            2,                      /* 2 fields */
+                            (PT_BUF)&addField,
+                            ILV_ASYNC_MESSAGE,
+                            NULL, NULL,             /* Export PK / Export Image */
+                            &enrollStatus,
+                            &userDbIndex,
+                            &status);
+
+    if (ret == 0 && status == 0)
+    {
+        printf("\n[SUCCESS] Fingerprint enrolled successfully for '%s' (DB Index: %u)\n", username, userDbIndex);
+        return 0;
+    }
+    else
+    {
+        fprintf(stderr, "\n[FAILED] Enrollment failed (ret=%d, status=0x%02X, enrollStatus=%d)\n",
+                ret, status, enrollStatus);
+        return 1;
+    }
+}
+
+static int CmdIdentify(MORPHO_HANDLE hDevice)
+{
+    UC status = 0;
+    UC matchingResult = 0xFF;
+    UL userDbIndex = 0;
+    UL addFieldNb = 1;
+    UL score = 0;
+
+    T_BUF bufUserId;
+    UC userId[32];
+    T_BUF addField[1];
+    UC username[32];
+
+    memset(userId, 0, sizeof(userId));
+    memset(username, 0, sizeof(username));
+    bufUserId.m_puc_Buf = userId;
+    bufUserId.m_ul_Size = sizeof(userId);
+    addField[0].m_puc_Buf = username;
+    addField[0].m_ul_Size = sizeof(username);
+
+    printf("Scan finger to unlock...\n");
+    fflush(stdout);
+
+    I ret = MSO_Bio_Identify(hDevice,
+                             0,                   /* DB index 0 */
+                             TIMEOUT_DEFAULT,     /* Timeout 10s */
+                             5,                   /* Threshold matching score */
+                             ILV_ASYNC_MESSAGE,   /* Async events */
+                             &matchingResult,
+                             &userDbIndex,
+                             &bufUserId,
+                             &addFieldNb,
+                             (PT_BUF)&addField,
+                             &score,
+                             &status);
+
+    if (ret == 0 && status == 0 && matchingResult == ILVSTS_HIT)
+    {
+        const char *matchedUser = userId[0] ? (char *)userId : "";
+        const char *pamUser = getenv("PAM_USER");
+
+        printf("\n[MATCH] Fingerprint matched user: '%s' (Index: %u, Score: %u)\n",
+               matchedUser[0] ? matchedUser : "Enrolled User", userDbIndex, score);
+
+        if (pamUser && strlen(pamUser) > 0 && matchedUser[0] != '\0')
+        {
+            if (strcasecmp(pamUser, matchedUser) != 0)
+            {
+                fprintf(stderr, "[PAM FAIL] Scanned finger '%s' does not match PAM user '%s'\n",
+                        matchedUser, pamUser);
+                return 1;
+            }
+        }
+        return 0; /* SUCCESS for PAM / CLI */
+    }
+    else
+    {
+        printf("\n[NO MATCH] Biometric authentication failed or timed out.\n");
+        return 1; /* FAILURE for PAM / CLI */
+    }
+}
+
+static int CmdList(MORPHO_HANDLE hDevice)
+{
+    UC fingerNb = 0;
+    UL maxRecord = 0;
+    UL currentRecord = 0;
+    UL addFieldNb = 1;
+    T_FIELD addField[1];
+    UC normalizedPk = 0;
+    UC status = 0;
+    UL embeddedError = 0;
+
+    memset(&addField, 0, sizeof(addField));
+
+    I ret = MSO_BioDB_GetBaseConfig(hDevice, 0, &fingerNb, &maxRecord, &currentRecord,
+                                    &addFieldNb, (PT_FIELD)&addField, &normalizedPk,
+                                    &status, &embeddedError);
+
+    if (ret == 0 && status == 0)
+    {
+        printf("\n=== MSO Device Database Config ===\n");
+        printf("Enrolled Users: %u / %u\n", currentRecord, maxRecord);
+        printf("Fingers per user: %u\n", fingerNb);
+        return 0;
+    }
+    else
+    {
+        fprintf(stderr, "Failed to get DB config (ret=%d, status=0x%02X)\n", ret, status);
+        return 1;
+    }
+}
+
+static int CmdErase(MORPHO_HANDLE hDevice)
+{
+    UC status = 0;
+    UL embeddedError = 0;
+
+    I ret = MSO_BioDB_EraseDb(hDevice, 0, &status, &embeddedError);
+    if (ret == 0 && status == 0)
+    {
+        printf("All enrolled fingerprints erased from device.\n");
+        return 0;
+    }
+    else
+    {
+        fprintf(stderr, "Failed to erase DB (ret=%d, status=0x%02X)\n", ret, status);
+        return 1;
+    }
+}
+
+int main(int argc, char *argv[])
+{
+    if (argc < 2)
+    {
+        printf("Usage:\n");
+        printf("  mso_unlock --init-db           Initialize fingerprint database\n");
+        printf("  mso_unlock --enroll <username> Enroll fingerprint\n");
+        printf("  mso_unlock --identify          Scan finger & authenticate\n");
+        printf("  mso_unlock --list              List database status\n");
+        printf("  mso_unlock --erase             Erase all enrolled fingerprints\n");
+        return 1;
+    }
+
+    MORPHO_HANDLE hDevice = ConnectDevice();
+    if (!hDevice)
+    {
+        return 2;
+    }
+
+    int res = 1;
+    if (strcmp(argv[1], "--init-db") == 0)
+    {
+        res = CmdInitDb(hDevice);
+    }
+    else if (strcmp(argv[1], "--enroll") == 0 && argc >= 3)
+    {
+        for(int i=0;i<3;i++){
+            res = CmdEnroll(hDevice, argv[2]);
+            if(res == 0){
+                break;
+            }else{
+                printf("Enrollment failed. Please try again.\n");
+            }
+        }
+    }
+    else if (strcmp(argv[1], "--identify") == 0)
+    {
+        res = CmdIdentify(hDevice);
+    }
+    else if (strcmp(argv[1], "--list") == 0)
+    {
+        res = CmdList(hDevice);
+    }
+    else if (strcmp(argv[1], "--erase") == 0)
+    {
+        res = CmdErase(hDevice);
+    }
+    else
+    {
+        fprintf(stderr, "Unknown command option\n");
+        res = 1;
+    }
+
+    MSO_CloseCom(&hDevice);
+    return res;
+}
