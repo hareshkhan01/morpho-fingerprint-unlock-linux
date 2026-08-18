@@ -137,16 +137,50 @@ static int CmdEnroll(MORPHO_HANDLE hDevice, const char *username)
     T_BUF addField[1];
     UC bufUsername[32];
 
+    /* Make sure database exists first */
+    CmdInitDb(hDevice);
+
+    char finalUsername[32];
+    snprintf(finalUsername, sizeof(finalUsername), "%s", username);
+
+    /* Check if username already exists in DB, auto-append suffix (_2, _3, etc.) */
+    T_TRANSPORT_PUBLIC_LIST_FIELD fields[100];
+    UC buffers[100][32];
+    UL count = 100;
+    for (UL i = 0; i < count; i++)
+    {
+        memset(buffers[i], 0, sizeof(buffers[i]));
+        fields[i].m_puc_Data = buffers[i];
+        fields[i].m_ul_DataLenght = sizeof(buffers[i]);
+    }
+
+    I listRet = MSO_BioDB_GetPublicListData(hDevice, 0, 0, &count, fields, &status);
+    if (listRet == 0 && status == 0 && count > 0)
+    {
+        int matchCount = 0;
+        for (UL i = 0; i < count; i++)
+        {
+            const char *existing = (char *)fields[i].m_puc_Data;
+            if (strcasecmp(existing, username) == 0 ||
+                (strncasecmp(existing, username, strlen(username)) == 0 && existing[strlen(username)] == '_'))
+            {
+                matchCount++;
+            }
+        }
+        if (matchCount > 0)
+        {
+            snprintf(finalUsername, sizeof(finalUsername), "%s_%d", username, matchCount + 1);
+            printf("Notice: User '%s' already enrolled. Saving as '%s'.\n", username, finalUsername);
+        }
+    }
+
     memset(bufUsername, 0, sizeof(bufUsername));
-    snprintf((char *)bufUsername, sizeof(bufUsername), "%s", username);
+    snprintf((char *)bufUsername, sizeof(bufUsername), "%s", finalUsername);
 
     addField[0].m_ul_Size = strlen((char *)bufUsername) + 1;
     addField[0].m_puc_Buf = bufUsername;
 
-    /* Make sure database exists first */
-    CmdInitDb(hDevice);
-
-    printf("\n=== ENROLLING FINGERPRINT FOR USER: %s ===\n", username);
+    printf("\n=== ENROLLING FINGERPRINT FOR USER: %s ===\n", finalUsername);
     printf("Please place your finger on the sensor when prompted.\n\n");
 
     /* Enroll: 1 finger, save record, 1 field (Username) */
