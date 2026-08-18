@@ -183,32 +183,62 @@ static int CmdEnroll(MORPHO_HANDLE hDevice, const char *username)
     }
 }
 
+#include <pwd.h>
+
+static int IsNameMatch(const char *nameToken, const char *matchedUser)
+{
+    if (!nameToken || strlen(nameToken) == 0 || !matchedUser || strlen(matchedUser) == 0)
+        return 0;
+
+    size_t nameLen = strlen(nameToken);
+    size_t matchLen = strlen(matchedUser);
+
+    /* Exact match */
+    if (strcasecmp(nameToken, matchedUser) == 0)
+        return 1;
+
+    /* Prefix match (e.g. nameToken="haresh", matchedUser="haresh_rev" or "haresh_index") */
+    if (matchLen > nameLen && strncasecmp(nameToken, matchedUser, nameLen) == 0)
+    {
+        char delim = matchedUser[nameLen];
+        if (delim == '_' || delim == '-' || delim == ' ')
+            return 1;
+    }
+
+    /* Suffix match (e.g. nameToken="haresh", matchedUser="rev_haresh") */
+    if (matchLen > nameLen && strcasecmp(matchedUser + (matchLen - nameLen), nameToken) == 0)
+    {
+        char delim = matchedUser[matchLen - nameLen - 1];
+        if (delim == '_' || delim == '-' || delim == ' ')
+            return 1;
+    }
+
+    return 0;
+}
+
 static int IsPamUserMatch(const char *pamUser, const char *matchedUser)
 {
     if (!pamUser || strlen(pamUser) == 0 || !matchedUser || strlen(matchedUser) == 0)
         return 1;
 
-    size_t pamLen = strlen(pamUser);
-    size_t matchLen = strlen(matchedUser);
-
-    /* Exact match (case insensitive) */
-    if (strcasecmp(pamUser, matchedUser) == 0)
+    /* 1. Check against PAM_USER (e.g. "hkhan") */
+    if (IsNameMatch(pamUser, matchedUser))
         return 1;
 
-    /* Prefix match (e.g. pamUser="hkhan", matchedUser="hkhan_straight" or "hkhan_thumb") */
-    if (matchLen > pamLen && strncasecmp(pamUser, matchedUser, pamLen) == 0)
+    /* 2. Check against GECOS / Real Name from system accounts (e.g. "Haresh Khan") */
+    struct passwd *pw = getpwnam(pamUser);
+    if (pw && pw->pw_gecos && strlen(pw->pw_gecos) > 0)
     {
-        char delim = matchedUser[pamLen];
-        if (delim == '_' || delim == '-' || delim == ' ')
-            return 1;
-    }
+        char gecosBuf[128];
+        snprintf(gecosBuf, sizeof(gecosBuf), "%s", pw->pw_gecos);
 
-    /* Suffix match (e.g. pamUser="hkhan", matchedUser="straight_hkhan") */
-    if (matchLen > pamLen && strcasecmp(matchedUser + (matchLen - pamLen), pamUser) == 0)
-    {
-        char delim = matchedUser[matchLen - pamLen - 1];
-        if (delim == '_' || delim == '-' || delim == ' ')
-            return 1;
+        char *token = strtok(gecosBuf, " ,");
+        while (token)
+        {
+            if (IsNameMatch(token, matchedUser))
+                return 1;
+            token = strtok(NULL, " ,");
+        }
     }
 
     return 0;
@@ -313,6 +343,30 @@ static int CmdList(MORPHO_HANDLE hDevice)
         printf("\n=== MSO Device Database Config ===\n");
         printf("Enrolled Users: %u / %u\n", currentRecord, maxRecord);
         printf("Fingers per user: %u\n", fingerNb);
+
+        if (currentRecord > 0)
+        {
+            T_TRANSPORT_PUBLIC_LIST_FIELD fields[100];
+            UC buffers[100][32];
+            UL count = 100;
+            for (UL i = 0; i < count; i++)
+            {
+                memset(buffers[i], 0, sizeof(buffers[i]));
+                fields[i].m_puc_Data = buffers[i];
+                fields[i].m_ul_DataLenght = sizeof(buffers[i]);
+            }
+
+            ret = MSO_BioDB_GetPublicListData(hDevice, 0, 0, &count, fields, &status);
+            if (ret == 0 && status == 0)
+            {
+                printf("\nEnrolled User Records:\n");
+                for (UL i = 0; i < count; i++)
+                {
+                    printf(" [%u] Index: %u | Enrolled Username: '%s'\n",
+                           i + 1, fields[i].m_ul_UserIndex, (char *)fields[i].m_puc_Data);
+                }
+            }
+        }
         return 0;
     }
     else
