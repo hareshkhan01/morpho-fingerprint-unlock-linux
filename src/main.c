@@ -207,8 +207,8 @@ static void LoadConfig(UnlockConfig *cfg)
     }
 
     const char *paths[] = {
-        "/etc/mso_unlock.conf",
         "mso_unlock.conf",
+        "/etc/mso_unlock.conf",
         NULL
     };
 
@@ -375,6 +375,10 @@ static int CmdIdentify(MORPHO_HANDLE hDevice, const UnlockConfig *config)
         {
             const char *matchedUser = userId[0] ? (char *)userId : "";
             const char *pamUser = getenv("PAM_USER");
+            if (!pamUser || strlen(pamUser) == 0)
+            {
+                pamUser = getenv("USER");
+            }
 
             printf("\n[MATCH] Fingerprint matched user: '%s' (Index: %u, Score: %u)\n",
                    matchedUser[0] ? matchedUser : "Enrolled User", userDbIndex, score);
