@@ -110,6 +110,22 @@ static int CmdInitDb(MORPHO_HANDLE hDevice)
     snprintf((char *)addField[0].m_auc_FieldName, sizeof(addField[0].m_auc_FieldName), "User");
     addField[0].m_uc_Right = PUBLIC;
 
+    UC fingerNb = 0;
+    UL maxRecord = 0;
+    UL currentRecord = 0;
+    UL dbAddFieldNb = 1;
+    T_FIELD existingFields[2];
+    memset(existingFields, 0, sizeof(existingFields));
+    UL embeddedErr = 0;
+
+    I configRet = MSO_BioDB_GetBaseConfig(hDevice, 0, &fingerNb, &maxRecord, &currentRecord, &dbAddFieldNb, existingFields, NULL, &status, &embeddedErr);
+    if (configRet == 0 && status == 0 && dbAddFieldNb != 1)
+    {
+        printf("Notice: Device database schema incompatible (fields=%u). Recreating DB...\n", dbAddFieldNb);
+        UL emb = 0;
+        MSO_BioDB_DestroyDb(hDevice, 0, &status, &emb);
+    }
+
     /* Create DB index 0: max 100 users, 1 finger per user, 1 additional field (Username) */
     I ret = MSO_BioDB_CreateDb(hDevice, 0, 100, 1, 0, 1, (PT_FIELD)&addField, &status);
     if (ret == 0 && status == 0)
