@@ -134,56 +134,84 @@ static int CmdEnroll(MORPHO_HANDLE hDevice, const char *username)
     UC status = 0;
     UC enrollStatus = 0;
     UL userDbIndex = 0;
-    T_BUF addField[1];
+    T_BUF addField[2];
+    UC bufUserID[32];
     UC bufUsername[32];
 
     /* Make sure database exists first */
     CmdInitDb(hDevice);
 
+    UC fingerNb = 0;
+    UL maxRecord = 0;
+    UL currentRecord = 0;
+    UL dbAddFieldNb = 1;
+    T_FIELD existingFields[2];
+    memset(existingFields, 0, sizeof(existingFields));
+
+    I configRet = MSO_BioDB_GetBaseConfig(hDevice, 0, &fingerNb, &maxRecord, &currentRecord, &dbAddFieldNb, existingFields, NULL, &status, NULL);
+    if (configRet == 0 && status == 0)
+    {
+        printf("[DB CONFIG] Hardware DB index 0 expects %u additional fields.\n", dbAddFieldNb);
+    }
+    else
+    {
+        dbAddFieldNb = 1;
+    }
+
     char finalUsername[32];
     snprintf(finalUsername, sizeof(finalUsername), "%s", username);
 
     /* Check if username already exists in DB, auto-append suffix (_2, _3, etc.) */
-    T_TRANSPORT_PUBLIC_LIST_FIELD fields[100];
-    UC buffers[100][32];
-    UL count = 100;
-    for (UL i = 0; i < count; i++)
+    if (dbAddFieldNb > 0)
     {
-        memset(buffers[i], 0, sizeof(buffers[i]));
-        fields[i].m_puc_Data = buffers[i];
-        fields[i].m_ul_DataLenght = sizeof(buffers[i]);
-    }
-
-    I listRet = MSO_BioDB_GetPublicListData(hDevice, 0, 0, &count, fields, &status);
-    if (listRet == 0 && status == 0 && count > 0)
-    {
-        int matchCount = 0;
+        T_TRANSPORT_PUBLIC_LIST_FIELD fields[100];
+        UC buffers[100][32];
+        UL count = 100;
         for (UL i = 0; i < count; i++)
         {
-            const char *existing = (char *)fields[i].m_puc_Data;
-            if (strcasecmp(existing, username) == 0 ||
-                (strncasecmp(existing, username, strlen(username)) == 0 && existing[strlen(username)] == '_'))
-            {
-                matchCount++;
-            }
+            memset(buffers[i], 0, sizeof(buffers[i]));
+            fields[i].m_puc_Data = buffers[i];
+            fields[i].m_ul_DataLenght = sizeof(buffers[i]);
         }
-        if (matchCount > 0)
+
+        I listRet = MSO_BioDB_GetPublicListData(hDevice, 0, 0, &count, fields, &status);
+        if (listRet == 0 && status == 0 && count > 0)
         {
-            snprintf(finalUsername, sizeof(finalUsername), "%s_%d", username, matchCount + 1);
-            printf("Notice: User '%s' already enrolled. Saving as '%s'.\n", username, finalUsername);
+            int matchCount = 0;
+            for (UL i = 0; i < count; i++)
+            {
+                const char *existing = (char *)fields[i].m_puc_Data;
+                if (strcasecmp(existing, username) == 0 ||
+                    (strncasecmp(existing, username, strlen(username)) == 0 && existing[strlen(username)] == '_'))
+                {
+                    matchCount++;
+                }
+            }
+            if (matchCount > 0)
+            {
+                snprintf(finalUsername, sizeof(finalUsername), "%s_%d", username, matchCount + 1);
+                printf("Notice: User '%s' already enrolled. Saving as '%s'.\n", username, finalUsername);
+            }
         }
     }
 
+    memset(bufUserID, 0, sizeof(bufUserID));
     memset(bufUsername, 0, sizeof(bufUsername));
+    snprintf((char *)bufUserID, sizeof(bufUserID), "%s", finalUsername);
     snprintf((char *)bufUsername, sizeof(bufUsername), "%s", finalUsername);
 
-    addField[0].m_ul_Size = strlen((char *)bufUsername) + 1;
-    addField[0].m_puc_Buf = bufUsername;
+    addField[0].m_ul_Size = strlen((char *)bufUserID) + 1;
+    addField[0].m_puc_Buf = bufUserID;
+
+    addField[1].m_ul_Size = strlen((char *)bufUsername) + 1;
+    addField[1].m_puc_Buf = bufUsername;
+
+    UC totalEnrollFields = 1 + dbAddFieldNb;
 
     printf("\n=== ENROLLING FINGERPRINT FOR USER: %s ===\n", finalUsername);
     printf("Please place your finger on the sensor when prompted.\n\n");
 
-    /* Enroll: 1 finger, save record, 1 field (Username) */
+    /* Enroll: 1 finger, save record, pass 1 + dbAddFieldNb fields */
     I ret = MSO_Bio_Enroll(hDevice,
                             0,                      /* DB index 0 */
                             TIMEOUT_DEFAULT,        /* Timeout 10s */
@@ -191,7 +219,7 @@ static int CmdEnroll(MORPHO_HANDLE hDevice, const char *username)
                             1,                      /* 1 finger */
                             1,                      /* Save record */
                             0,                      /* PK type */
-                            1,                      /* 1 field */
+                            totalEnrollFields,      /* 1 UserID + dbAddFieldNb */
                             (PT_BUF)&addField,
                             ILV_ASYNC_MESSAGE,
                             NULL, NULL,             /* Export PK / Export Image */
