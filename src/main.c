@@ -134,19 +134,14 @@ static int CmdEnroll(MORPHO_HANDLE hDevice, const char *username)
     UC status = 0;
     UC enrollStatus = 0;
     UL userDbIndex = 0;
-    T_BUF addField[2];
-    UC bufUserId[32];
+    T_BUF addField[1];
     UC bufUsername[32];
 
-    memset(bufUserId, 0, sizeof(bufUserId));
     memset(bufUsername, 0, sizeof(bufUsername));
-    snprintf((char *)bufUserId, sizeof(bufUserId), "%s", username);
     snprintf((char *)bufUsername, sizeof(bufUsername), "%s", username);
 
-    addField[0].m_ul_Size = strlen((char *)bufUserId) + 1;
-    addField[0].m_puc_Buf = bufUserId;
-    addField[1].m_ul_Size = strlen((char *)bufUsername) + 1;
-    addField[1].m_puc_Buf = bufUsername;
+    addField[0].m_ul_Size = strlen((char *)bufUsername) + 1;
+    addField[0].m_puc_Buf = bufUsername;
 
     /* Make sure database exists first */
     CmdInitDb(hDevice);
@@ -154,7 +149,7 @@ static int CmdEnroll(MORPHO_HANDLE hDevice, const char *username)
     printf("\n=== ENROLLING FINGERPRINT FOR USER: %s ===\n", username);
     printf("Please place your finger on the sensor when prompted.\n\n");
 
-    /* Enroll: 1 finger, save record, 2 fields (UserID, Username) */
+    /* Enroll: 1 finger, save record, 1 field (Username) */
     I ret = MSO_Bio_Enroll(hDevice,
                             0,                      /* DB index 0 */
                             TIMEOUT_DEFAULT,        /* Timeout 10s */
@@ -162,7 +157,7 @@ static int CmdEnroll(MORPHO_HANDLE hDevice, const char *username)
                             1,                      /* 1 finger */
                             1,                      /* Save record */
                             0,                      /* PK type */
-                            2,                      /* 2 fields */
+                            1,                      /* 1 field */
                             (PT_BUF)&addField,
                             ILV_ASYNC_MESSAGE,
                             NULL, NULL,             /* Export PK / Export Image */
