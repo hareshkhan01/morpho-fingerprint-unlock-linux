@@ -185,64 +185,79 @@ static int CmdEnroll(MORPHO_HANDLE hDevice, const char *username)
 
 static int CmdIdentify(MORPHO_HANDLE hDevice)
 {
-    UC status = 0;
-    UC matchingResult = 0xFF;
-    UL userDbIndex = 0;
-    UL addFieldNb = 1;
-    UL score = 0;
+    int max_attempts = 3;
 
-    T_BUF bufUserId;
-    UC userId[32];
-    T_BUF addField[1];
-    UC username[32];
-
-    memset(userId, 0, sizeof(userId));
-    memset(username, 0, sizeof(username));
-    bufUserId.m_puc_Buf = userId;
-    bufUserId.m_ul_Size = sizeof(userId);
-    addField[0].m_puc_Buf = username;
-    addField[0].m_ul_Size = sizeof(username);
-
-    printf("Scan finger to unlock...\n");
-    fflush(stdout);
-
-    I ret = MSO_Bio_Identify(hDevice,
-                             0,                   /* DB index 0 */
-                             TIMEOUT_DEFAULT,     /* Timeout 10s */
-                             5,                   /* Threshold matching score */
-                             ILV_ASYNC_MESSAGE,   /* Async events */
-                             &matchingResult,
-                             &userDbIndex,
-                             &bufUserId,
-                             &addFieldNb,
-                             (PT_BUF)&addField,
-                             &score,
-                             &status);
-
-    if (ret == 0 && status == 0 && matchingResult == ILVSTS_HIT)
+    for (int attempt = 1; attempt <= max_attempts; attempt++)
     {
-        const char *matchedUser = userId[0] ? (char *)userId : "";
-        const char *pamUser = getenv("PAM_USER");
+        UC status = 0;
+        UC matchingResult = 0xFF;
+        UL userDbIndex = 0;
+        UL addFieldNb = 1;
+        UL score = 0;
 
-        printf("\n[MATCH] Fingerprint matched user: '%s' (Index: %u, Score: %u)\n",
-               matchedUser[0] ? matchedUser : "Enrolled User", userDbIndex, score);
+        T_BUF bufUserId;
+        UC userId[32];
+        T_BUF addField[1];
+        UC username[32];
 
-        if (pamUser && strlen(pamUser) > 0 && matchedUser[0] != '\0')
+        memset(userId, 0, sizeof(userId));
+        memset(username, 0, sizeof(username));
+        bufUserId.m_puc_Buf = userId;
+        bufUserId.m_ul_Size = sizeof(userId);
+        addField[0].m_puc_Buf = username;
+        addField[0].m_ul_Size = sizeof(username);
+
+        printf("\n[Attempt %d/%d] Scan finger to unlock...\n", attempt, max_attempts);
+        fflush(stdout);
+
+        I ret = MSO_Bio_Identify(hDevice,
+                                 0,                   /* DB index 0 */
+                                 TIMEOUT_DEFAULT,     /* Timeout 10s */
+                                 5,                   /* Threshold matching score */
+                                 ILV_ASYNC_MESSAGE,   /* Async events */
+                                 &matchingResult,
+                                 &userDbIndex,
+                                 &bufUserId,
+                                 &addFieldNb,
+                                 (PT_BUF)&addField,
+                                 &score,
+                                 &status);
+
+        if (ret == 0 && status == 0 && matchingResult == ILVSTS_HIT)
         {
-            if (strcasecmp(pamUser, matchedUser) != 0)
+            const char *matchedUser = userId[0] ? (char *)userId : "";
+            const char *pamUser = getenv("PAM_USER");
+
+            printf("\n[MATCH] Fingerprint matched user: '%s' (Index: %u, Score: %u)\n",
+                   matchedUser[0] ? matchedUser : "Enrolled User", userDbIndex, score);
+
+            if (pamUser && strlen(pamUser) > 0 && matchedUser[0] != '\0')
             {
-                fprintf(stderr, "[PAM FAIL] Scanned finger '%s' does not match PAM user '%s'\n",
-                        matchedUser, pamUser);
-                return 1;
+                if (strcasecmp(pamUser, matchedUser) != 0)
+                {
+                    fprintf(stderr, "[PAM FAIL] Scanned finger '%s' does not match PAM user '%s'\n",
+                            matchedUser, pamUser);
+                    return 1;
+                }
+            }
+            return 0; /* SUCCESS for PAM / CLI */
+        }
+        else
+        {
+            if (attempt < max_attempts)
+            {
+                printf("\n[NO MATCH] Biometric authentication failed (Attempt %d/%d). Retrying...\n",
+                       attempt, max_attempts);
+                sleep(1);
+            }
+            else
+            {
+                printf("\n[NO MATCH] Biometric authentication failed after %d attempts.\n", max_attempts);
             }
         }
-        return 0; /* SUCCESS for PAM / CLI */
     }
-    else
-    {
-        printf("\n[NO MATCH] Biometric authentication failed or timed out.\n");
-        return 1; /* FAILURE for PAM / CLI */
-    }
+
+    return 1; /* FAILURE for PAM / CLI */
 }
 
 static int CmdList(MORPHO_HANDLE hDevice)
