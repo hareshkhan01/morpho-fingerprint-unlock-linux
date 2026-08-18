@@ -183,66 +183,7 @@ static int CmdEnroll(MORPHO_HANDLE hDevice, const char *username)
     }
 }
 
-#include <pwd.h>
 
-static int IsNameMatch(const char *nameToken, const char *matchedUser)
-{
-    if (!nameToken || strlen(nameToken) == 0 || !matchedUser || strlen(matchedUser) == 0)
-        return 0;
-
-    size_t nameLen = strlen(nameToken);
-    size_t matchLen = strlen(matchedUser);
-
-    /* Exact match */
-    if (strcasecmp(nameToken, matchedUser) == 0)
-        return 1;
-
-    /* Prefix match (e.g. nameToken="haresh", matchedUser="haresh_rev" or "haresh_index") */
-    if (matchLen > nameLen && strncasecmp(nameToken, matchedUser, nameLen) == 0)
-    {
-        char delim = matchedUser[nameLen];
-        if (delim == '_' || delim == '-' || delim == ' ')
-            return 1;
-    }
-
-    /* Suffix match (e.g. nameToken="haresh", matchedUser="rev_haresh") */
-    if (matchLen > nameLen && strcasecmp(matchedUser + (matchLen - nameLen), nameToken) == 0)
-    {
-        char delim = matchedUser[matchLen - nameLen - 1];
-        if (delim == '_' || delim == '-' || delim == ' ')
-            return 1;
-    }
-
-    return 0;
-}
-
-static int IsPamUserMatch(const char *pamUser, const char *matchedUser)
-{
-    if (!pamUser || strlen(pamUser) == 0 || !matchedUser || strlen(matchedUser) == 0)
-        return 1;
-
-    /* 1. Check against PAM_USER (e.g. "hkhan") */
-    if (IsNameMatch(pamUser, matchedUser))
-        return 1;
-
-    /* 2. Check against GECOS / Real Name from system accounts (e.g. "Haresh Khan") */
-    struct passwd *pw = getpwnam(pamUser);
-    if (pw && pw->pw_gecos && strlen(pw->pw_gecos) > 0)
-    {
-        char gecosBuf[128];
-        snprintf(gecosBuf, sizeof(gecosBuf), "%s", pw->pw_gecos);
-
-        char *token = strtok(gecosBuf, " ,");
-        while (token)
-        {
-            if (IsNameMatch(token, matchedUser))
-                return 1;
-            token = strtok(NULL, " ,");
-        }
-    }
-
-    return 0;
-}
 
 static int CmdIdentify(MORPHO_HANDLE hDevice)
 {
@@ -287,21 +228,11 @@ static int CmdIdentify(MORPHO_HANDLE hDevice)
         if (ret == 0 && status == 0 && matchingResult == ILVSTS_HIT)
         {
             const char *matchedUser = userId[0] ? (char *)userId : "";
-            const char *pamUser = getenv("PAM_USER");
 
             printf("\n[MATCH] Fingerprint matched user: '%s' (Index: %u, Score: %u)\n",
                    matchedUser[0] ? matchedUser : "Enrolled User", userDbIndex, score);
 
-            if (pamUser && strlen(pamUser) > 0 && matchedUser[0] != '\0')
-            {
-                if (!IsPamUserMatch(pamUser, matchedUser))
-                {
-                    fprintf(stderr, "[PAM FAIL] Scanned finger '%s' does not match PAM user '%s'\n",
-                            matchedUser, pamUser);
-                    return 1;
-                }
-            }
-            return 0; /* SUCCESS for PAM / CLI */
+            return 0; /* SUCCESS: Any enrolled finger on device unlocks */
         }
         else
         {
