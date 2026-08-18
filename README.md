@@ -47,6 +47,12 @@ sudo pacman -S gcc libusb-compat
 
 ## 🚀 Quick Setup & Installation
 
+Clone Repository:
+```bash
+git clone https://github.com/hareshkhan01/morpho-fingerprint-unlock-linux.git
+cd morpho-fingerprint-unlock-linux
+```
+
 Run the installation script:
 ```bash
 ./install.sh
