@@ -183,6 +183,37 @@ static int CmdEnroll(MORPHO_HANDLE hDevice, const char *username)
     }
 }
 
+static int IsPamUserMatch(const char *pamUser, const char *matchedUser)
+{
+    if (!pamUser || strlen(pamUser) == 0 || !matchedUser || strlen(matchedUser) == 0)
+        return 1;
+
+    size_t pamLen = strlen(pamUser);
+    size_t matchLen = strlen(matchedUser);
+
+    /* Exact match (case insensitive) */
+    if (strcasecmp(pamUser, matchedUser) == 0)
+        return 1;
+
+    /* Prefix match (e.g. pamUser="hkhan", matchedUser="hkhan_straight" or "hkhan_thumb") */
+    if (matchLen > pamLen && strncasecmp(pamUser, matchedUser, pamLen) == 0)
+    {
+        char delim = matchedUser[pamLen];
+        if (delim == '_' || delim == '-' || delim == ' ')
+            return 1;
+    }
+
+    /* Suffix match (e.g. pamUser="hkhan", matchedUser="straight_hkhan") */
+    if (matchLen > pamLen && strcasecmp(matchedUser + (matchLen - pamLen), pamUser) == 0)
+    {
+        char delim = matchedUser[matchLen - pamLen - 1];
+        if (delim == '_' || delim == '-' || delim == ' ')
+            return 1;
+    }
+
+    return 0;
+}
+
 static int CmdIdentify(MORPHO_HANDLE hDevice)
 {
     int max_attempts = 3;
@@ -233,7 +264,7 @@ static int CmdIdentify(MORPHO_HANDLE hDevice)
 
             if (pamUser && strlen(pamUser) > 0 && matchedUser[0] != '\0')
             {
-                if (strcasecmp(pamUser, matchedUser) != 0)
+                if (!IsPamUserMatch(pamUser, matchedUser))
                 {
                     fprintf(stderr, "[PAM FAIL] Scanned finger '%s' does not match PAM user '%s'\n",
                             matchedUser, pamUser);
