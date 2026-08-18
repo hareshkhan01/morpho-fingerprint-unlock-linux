@@ -17,9 +17,18 @@ sudo udevadm control --reload-rules
 sudo udevadm trigger
 
 # 3. Install binary
-echo "[3/3] Installing binary to /usr/local/bin/mso_unlock..."
+echo "[3/4] Installing binary to /usr/local/bin/mso_unlock..."
 sudo cp bin/mso_unlock /usr/local/bin/mso_unlock
 sudo chmod +x /usr/local/bin/mso_unlock
+
+# 4. Install default config file if missing
+echo "[4/4] Installing configuration file (/etc/mso_unlock.conf)..."
+if [ ! -f /etc/mso_unlock.conf ]; then
+    sudo cp mso_unlock.conf /etc/mso_unlock.conf
+    echo "      Created /etc/mso_unlock.conf"
+else
+    echo "      /etc/mso_unlock.conf already exists, keeping existing config."
+fi
 
 echo ""
 echo "=========================================================="

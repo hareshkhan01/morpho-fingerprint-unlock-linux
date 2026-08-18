@@ -185,9 +185,154 @@ static int CmdEnroll(MORPHO_HANDLE hDevice, const char *username)
 
 
 
-static int CmdIdentify(MORPHO_HANDLE hDevice)
+#include <pwd.h>
+
+typedef struct {
+    char mode[32];           /* "any" or "strict" / "user" */
+    int max_attempts;        /* default: 3 */
+    char allowed_users[256]; /* optional comma-separated list */
+} UnlockConfig;
+
+static void LoadConfig(UnlockConfig *cfg)
 {
-    int max_attempts = 3;
+    strcpy(cfg->mode, "any");
+    cfg->max_attempts = 3;
+    cfg->allowed_users[0] = '\0';
+
+    /* Environment variable overrides config file if set */
+    const char *envMode = getenv("MSO_UNLOCK_MODE");
+    if (envMode && strlen(envMode) > 0)
+    {
+        strncpy(cfg->mode, envMode, sizeof(cfg->mode) - 1);
+    }
+
+    const char *paths[] = {
+        "/etc/mso_unlock.conf",
+        "mso_unlock.conf",
+        NULL
+    };
+
+    FILE *f = NULL;
+    for (int i = 0; paths[i] != NULL; i++)
+    {
+        f = fopen(paths[i], "r");
+        if (f) break;
+    }
+
+    if (!f) return;
+
+    char line[256];
+    while (fgets(line, sizeof(line), f))
+    {
+        char *p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p == '#' || *p == '\n' || *p == '\r' || *p == '\0') continue;
+
+        char key[64] = {0};
+        char val[192] = {0};
+        if (sscanf(p, "%63[^=]=%191[^\r\n]", key, val) == 2)
+        {
+            char *kEnd = key + strlen(key) - 1;
+            while (kEnd > key && (*kEnd == ' ' || *kEnd == '\t')) { *kEnd = '\0'; kEnd--; }
+            char *vStart = val;
+            while (*vStart == ' ' || *vStart == '\t') vStart++;
+
+            if (!envMode && strcasecmp(key, "MODE") == 0)
+            {
+                memset(cfg->mode, 0, sizeof(cfg->mode));
+                strncpy(cfg->mode, vStart, sizeof(cfg->mode) - 1);
+            }
+            else if (strcasecmp(key, "MAX_ATTEMPTS") == 0)
+            {
+                int att = atoi(vStart);
+                if (att > 0 && att <= 10) cfg->max_attempts = att;
+            }
+            else if (strcasecmp(key, "ALLOWED_USERS") == 0)
+            {
+                memset(cfg->allowed_users, 0, sizeof(cfg->allowed_users));
+                strncpy(cfg->allowed_users, vStart, sizeof(cfg->allowed_users) - 1);
+            }
+        }
+    }
+    fclose(f);
+}
+
+static int IsNameMatch(const char *nameToken, const char *matchedUser)
+{
+    if (!nameToken || strlen(nameToken) == 0 || !matchedUser || strlen(matchedUser) == 0)
+        return 0;
+
+    size_t nameLen = strlen(nameToken);
+    size_t matchLen = strlen(matchedUser);
+
+    /* Exact match */
+    if (strcasecmp(nameToken, matchedUser) == 0)
+        return 1;
+
+    /* Prefix match (e.g. nameToken="haresh", matchedUser="haresh_rev" or "haresh_index") */
+    if (matchLen > nameLen && strncasecmp(nameToken, matchedUser, nameLen) == 0)
+    {
+        char delim = matchedUser[nameLen];
+        if (delim == '_' || delim == '-' || delim == ' ')
+            return 1;
+    }
+
+    /* Suffix match (e.g. nameToken="haresh", matchedUser="rev_haresh") */
+    if (matchLen > nameLen && strcasecmp(matchedUser + (matchLen - nameLen), nameToken) == 0)
+    {
+        char delim = matchedUser[matchLen - nameLen - 1];
+        if (delim == '_' || delim == '-' || delim == ' ')
+            return 1;
+    }
+
+    return 0;
+}
+
+static int IsPamUserMatch(const char *pamUser, const char *matchedUser, const char *allowedList)
+{
+    if (allowedList && strlen(allowedList) > 0)
+    {
+        char buf[256];
+        snprintf(buf, sizeof(buf), "%s", allowedList);
+        char *token = strtok(buf, ", ");
+        while (token)
+        {
+            if (IsNameMatch(token, matchedUser))
+                return 1;
+            token = strtok(NULL, ", ");
+        }
+    }
+
+    if (!pamUser || strlen(pamUser) == 0 || !matchedUser || strlen(matchedUser) == 0)
+        return 1;
+
+    /* 1. Check against PAM_USER (e.g. "hkhan") */
+    if (IsNameMatch(pamUser, matchedUser))
+        return 1;
+
+    /* 2. Check against GECOS / Real Name from system accounts (e.g. "Haresh Khan") */
+    struct passwd *pw = getpwnam(pamUser);
+    if (pw && pw->pw_gecos && strlen(pw->pw_gecos) > 0)
+    {
+        char gecosBuf[128];
+        snprintf(gecosBuf, sizeof(gecosBuf), "%s", pw->pw_gecos);
+
+        char *token = strtok(gecosBuf, " ,");
+        while (token)
+        {
+            if (IsNameMatch(token, matchedUser))
+                return 1;
+            token = strtok(NULL, " ,");
+        }
+    }
+
+    return 0;
+}
+
+static int CmdIdentify(MORPHO_HANDLE hDevice, const UnlockConfig *config)
+{
+    int max_attempts = config->max_attempts > 0 ? config->max_attempts : 3;
+    int is_strict_mode = (strcasecmp(config->mode, "strict") == 0 || strcasecmp(config->mode, "user") == 0);
 
     for (int attempt = 1; attempt <= max_attempts; attempt++)
     {
@@ -209,7 +354,8 @@ static int CmdIdentify(MORPHO_HANDLE hDevice)
         addField[0].m_puc_Buf = username;
         addField[0].m_ul_Size = sizeof(username);
 
-        printf("\n[Attempt %d/%d] Scan finger to unlock...\n", attempt, max_attempts);
+        printf("\n[Attempt %d/%d] Scan finger to unlock (Mode: %s)...\n",
+               attempt, max_attempts, is_strict_mode ? "strict" : "any");
         fflush(stdout);
 
         I ret = MSO_Bio_Identify(hDevice,
@@ -228,11 +374,27 @@ static int CmdIdentify(MORPHO_HANDLE hDevice)
         if (ret == 0 && status == 0 && matchingResult == ILVSTS_HIT)
         {
             const char *matchedUser = userId[0] ? (char *)userId : "";
+            const char *pamUser = getenv("PAM_USER");
 
             printf("\n[MATCH] Fingerprint matched user: '%s' (Index: %u, Score: %u)\n",
                    matchedUser[0] ? matchedUser : "Enrolled User", userDbIndex, score);
 
-            return 0; /* SUCCESS: Any enrolled finger on device unlocks */
+            if (is_strict_mode && pamUser && strlen(pamUser) > 0 && matchedUser[0] != '\0')
+            {
+                if (!IsPamUserMatch(pamUser, matchedUser, config->allowed_users))
+                {
+                    fprintf(stderr, "[PAM FAIL] Scanned finger '%s' does not match PAM user '%s'\n",
+                            matchedUser, pamUser);
+                    if (attempt < max_attempts)
+                    {
+                        printf("User mismatch. Please scan a finger belonging to '%s'. Retrying...\n", pamUser);
+                        sleep(1);
+                        continue;
+                    }
+                    return 1;
+                }
+            }
+            return 0; /* SUCCESS */
         }
         else
         {
@@ -330,12 +492,30 @@ int main(int argc, char *argv[])
     if (argc < 2)
     {
         printf("Usage:\n");
-        printf("  mso_unlock --init-db           Initialize fingerprint database\n");
-        printf("  mso_unlock --enroll <username> Enroll fingerprint\n");
-        printf("  mso_unlock --identify          Scan finger & authenticate\n");
-        printf("  mso_unlock --list              List database status\n");
-        printf("  mso_unlock --erase             Erase all enrolled fingerprints\n");
+        printf("  mso_unlock --init-db                   Initialize fingerprint database\n");
+        printf("  mso_unlock --enroll <username>         Enroll fingerprint\n");
+        printf("  mso_unlock --identify [--mode <any|strict>] [--max-attempts <N>]\n");
+        printf("                                         Scan finger & authenticate\n");
+        printf("  mso_unlock --list                      List database status\n");
+        printf("  mso_unlock --erase                     Erase all enrolled fingerprints\n");
         return 1;
+    }
+
+    UnlockConfig config;
+    LoadConfig(&config);
+
+    /* Parse optional CLI flags for --identify */
+    for (int i = 2; i < argc; i++)
+    {
+        if (strcmp(argv[i], "--mode") == 0 && i + 1 < argc)
+        {
+            strncpy(config.mode, argv[++i], sizeof(config.mode) - 1);
+        }
+        else if (strcmp(argv[i], "--max-attempts") == 0 && i + 1 < argc)
+        {
+            int att = atoi(argv[++i]);
+            if (att > 0 && att <= 10) config.max_attempts = att;
+        }
     }
 
     MORPHO_HANDLE hDevice = ConnectDevice();
@@ -351,18 +531,18 @@ int main(int argc, char *argv[])
     }
     else if (strcmp(argv[1], "--enroll") == 0 && argc >= 3)
     {
-        for(int i=0;i<3;i++){
+        for (int i = 0; i < 3; i++) {
             res = CmdEnroll(hDevice, argv[2]);
-            if(res == 0){
+            if (res == 0) {
                 break;
-            }else{
+            } else {
                 printf("Enrollment failed. Please try again.\n");
             }
         }
     }
     else if (strcmp(argv[1], "--identify") == 0)
     {
-        res = CmdIdentify(hDevice);
+        res = CmdIdentify(hDevice, &config);
     }
     else if (strcmp(argv[1], "--list") == 0)
     {

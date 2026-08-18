@@ -85,14 +85,34 @@ mso_unlock --identify
 ```
 If your finger is recognized, it outputs `[MATCH] Fingerprint matched user: 'your_user'` and exits with status `0`.
 
-### 4. List Enrolled Fingerprints Status
+#### Unlock Options & Matching Modes
+You can specify the matching mode via command line flags or configuration file:
+- `--mode any`: Any enrolled fingerprint stored on the device will unlock.
+- `--mode strict`: Enforces that the scanned fingerprint must match the logged-in PAM user or system GECOS real name.
+- `--max-attempts <N>`: Sets maximum biometric scan retry attempts (default: 3).
+
+Example:
 ```bash
-mso_unlock --list
+mso_unlock --identify --mode strict --max-attempts 3
 ```
 
-### 5. Erase All Fingerprints
-```bash
-mso_unlock --erase
+---
+
+## ⚙️ Configuration (`/etc/mso_unlock.conf`)
+
+Settings can be customized system-wide in `/etc/mso_unlock.conf`:
+
+```ini
+# Matching Mode:
+#   any    - Any enrolled fingerprint in the MSO device hardware database will unlock.
+#   strict - Fingerprint must match the logged-in PAM user or system account name (GECOS).
+MODE=any
+
+# Maximum Retry Attempts for biometric scanning before falling back to password input.
+MAX_ATTEMPTS=3
+
+# Optional explicit list of allowed enrolled fingerprint usernames (comma-separated).
+# ALLOWED_USERS=hkhan,haresh,hkhan_straight
 ```
 
 ---
@@ -114,3 +134,4 @@ auth        include       postlogin
 ```
 
 3. Save the file. Lock your screen with <kbd>Super</kbd> + <kbd>L</kbd> and touch your enrolled finger to unlock instantly!
+
